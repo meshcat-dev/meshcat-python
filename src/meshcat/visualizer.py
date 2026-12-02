@@ -3,6 +3,7 @@ import umsgpack
 import numpy as np
 import zmq
 import io
+import threading
 from PIL import Image        
 from IPython.display import HTML
 
@@ -16,6 +17,7 @@ class ViewerWindow:
     context = zmq.Context()
 
     def __init__(self, zmq_url, start_server, server_args):
+        self.zmq_lock = threading.Lock()
         if start_server:
             self.server_proc, self.zmq_url, self.web_url = start_zmq_server_as_subprocess(
                 zmq_url=zmq_url, server_args=server_args)
@@ -37,12 +39,14 @@ class ViewerWindow:
         print(self.web_url)
 
     def connect_zmq(self):
-        self.zmq_socket = self.context.socket(zmq.REQ)
-        self.zmq_socket.connect(self.zmq_url)
+        with self.zmq_lock:
+            self.zmq_socket = self.context.socket(zmq.REQ)
+            self.zmq_socket.connect(self.zmq_url)
 
     def request_web_url(self):
-        self.zmq_socket.send(b"url")
-        response = self.zmq_socket.recv().decode("utf-8")
+        with self.zmq_lock:
+            self.zmq_socket.send(b"url")
+            response = self.zmq_socket.recv().decode("utf-8")
         return response
 
     def open(self):
@@ -50,32 +54,38 @@ class ViewerWindow:
         return self
 
     def wait(self):
-        self.zmq_socket.send(b"wait")
-        return self.zmq_socket.recv().decode("utf-8")
+        with self.zmq_lock:
+            self.zmq_socket.send(b"wait")
+            return self.zmq_socket.recv().decode("utf-8")
 
     def send(self, command):
         cmd_data = command.lower()
-        self.zmq_socket.send_multipart([
+        frames = [
             cmd_data["type"].encode("utf-8"),
             cmd_data["path"].encode("utf-8"),
             umsgpack.packb(cmd_data)
-        ])
-        self.zmq_socket.recv()
+        ]
+        with self.zmq_lock:
+            self.zmq_socket.send_multipart(frames)
+            self.zmq_socket.recv()
 
     def get_scene(self):
         """Get the static HTML from the ZMQ server."""
-        self.zmq_socket.send(b"get_scene")
-        # we receive the HTML as utf-8-encoded, so decode here
-        return self.zmq_socket.recv().decode('utf-8')
+        with self.zmq_lock:
+            self.zmq_socket.send(b"get_scene")
+            # we receive the HTML as utf-8-encoded, so decode here
+            return self.zmq_socket.recv().decode('utf-8')
 
     def get_image(self, w, h):
         cmd_data = CaptureImage(w, h).lower()
-        self.zmq_socket.send_multipart([
+        frames = [
             cmd_data["type"].encode("utf-8"),
             "".encode("utf-8"),
             umsgpack.packb(cmd_data)
-        ])
-        img_bytes = self.zmq_socket.recv()
+        ]
+        with self.zmq_lock:
+            self.zmq_socket.send_multipart(frames)
+            img_bytes = self.zmq_socket.recv()
         img = Image.open(io.BytesIO(img_bytes))
         return img
 
